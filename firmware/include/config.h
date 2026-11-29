@@ -46,6 +46,14 @@ constexpr uint32_t TTPWM_WINDOW_MS = 8000; // окно модуляции мощ
 constexpr float PID_OUT_MAX = 100.0f;
 constexpr float PID_OUT_MIN = 0.0f;
 
+// ---------- Режим калибровки (CAL): плавный подход к точке Tsat(P) ----------
+constexpr float    CAL_TMIN      = 95.0f;   // допустимые цели калибровки, °C
+constexpr float    CAL_TMAX      = 123.0f;
+constexpr uint32_t CAL_TIMEOUT_S = 40UL*60UL; // авария: калибровка дольше 40 мин
+constexpr float    CAL_POWER_MIN  = 18.0f;  // % у цели (удержание)
+constexpr float    CAL_POWER_MAX  = 85.0f;  // % на большом недонагреве
+constexpr float    CAL_POWER_SLOPE = 3.5f;  // % на °C дельты (плавный подход)
+
 // ---------- Wi-Fi / сеть ----------
 constexpr const char* AP_SSID   = "MCAC-Setup"; // точка доступа при отсутствии настроек
 constexpr const char* HOSTNAME  = "mcac";       // http://mcac.local

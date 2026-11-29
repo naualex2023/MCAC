@@ -15,6 +15,15 @@ WebUi webui;
 
 static AsyncWebServer server(80);
 
+// Температура насыщенного пара воды по ИЗБЫТОЧНОМУ давлению, бар (Антуан, ~99–374 °C)
+static float tsatC(float barGauge) {
+  const double Pmm = (barGauge + 1.013) * 750.062; // abs бар → мм рт. ст.
+  const double A = 8.14019, B = 1810.94, C = 244.485;
+  return (float)(B / (A - log10(Pmm)) - C);
+}
+
+static float g_snapR[2] = {NAN, NAN}; // захваченные сопротивления для калибровки
+
 // ---------- Встроенная страница (PROGMEM) ----------
 static const char INDEX_HTML[] PROGMEM = R"html(<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
@@ -28,6 +37,9 @@ border:1px solid #444;border-radius:5px;padding:4px}
 button{background:#3a7bd5;color:#fff;border:0;border-radius:6px;padding:9px 18px;
 margin:4px;font-size:1rem}button.stop{background:#c0392b}
 a{color:#7fb3ff}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.st-idle{color:#6db3ff;font-weight:600}.st-heat{color:#ff6b5e;font-weight:600}
+.st-hold{color:#4ecb71;font-weight:600}.st-done{color:#9ae6b4;font-weight:600}
+.st-cal{color:#e6a23c;font-weight:600}.st-alarm{color:#ff2d2d;font-weight:800}
 </style></head><body><h2>Автоклав MCAC</h2>
 <div class="card"><div class="row"><span>Состояние: <b id="st">—</b></span>
 <span>Датчик: <b id="sn">—</b></span></div>
@@ -44,6 +56,19 @@ a{color:#7fb3ff}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 <label>Kp / Ki / Kd</label><input id="i_kp" type="number" step="0.5">
 <input id="i_ki" type="number" step="0.05"><input id="i_kd" type="number" step="5"></div>
 <button onclick="save()">Сохранить</button></div>
+<div class="card"><h3>Калибровка по манометру (2 точки)</h3>
+<div>R датчика: <b id="res">—</b> Ом · режим: <b id="calm">offset</b></div>
+<div class="row" style="font-size:.85rem;color:#9ab">Т₁ — момент закрытия выпускного клапана (P≈0, воздух стравлен!). Т₂ — рабочая точка. В КАЛ-режиме подход к цели плавный.</div>
+<div class="row"><label>P₁ бар</label><input id="c_p1" type="number" step="0.05" value="0">
+<span>T₁≈<b id="ct1">—</b>°C</span>
+<button onclick="startCal(1)">Калибровать к P₁</button></div>
+<div class="row"><label>P₂ бар</label><input id="c_p2" type="number" step="0.05" value="1.05">
+<span>T₂≈<b id="ct2">—</b>°C</span>
+<button onclick="startCal(2)">Калибровать к P₂</button></div>
+<div class="row"><button onclick="snap(1)">Снять R₁</button><button onclick="snap(2)">Снять R₂</button></div>
+<div>R₁=<b id="sr1">—</b> · R₂=<b id="sr2">—</b> Ом</div>
+<button onclick="calApply()">Подстроить B+R25</button>
+<button class="stop" onclick="post('/api/calib',{action:'off'})">Сброс в offset-режим</button></div>
 <div class="card"><h3>Wi-Fi</h3><div class="row">
 <input id="w_ssid" placeholder="SSID" style="width:150px">
 <input id="w_pass" placeholder="пароль" style="width:150px">
@@ -60,12 +85,29 @@ $('sp').textContent=d.setpoint;$('out').textContent=d.out.toFixed(0);
 $('rem').textContent=fmt(d.remain);$('cyc').textContent=fmt(d.cycle);
 $('pa').textContent=d.paused?'(пауза: T ниже уставки)':'';
 $('al').textContent=d.alarm||'';$('ip').textContent=d.ip;
+const cm={IDLE:'st-idle',HEATING:'st-heat',HOLD:'st-hold',DONE:'st-done',ALARM:'st-alarm',CAL:'st-cal'};
+$('st').className=cm[d.state]||'';$('t').className=$('st').className;
+$('res').textContent=d.res==null?'—':(+d.res).toFixed(0);
+$('calm').textContent=d.calEn?('B='+Math.round(d.calB)+' · R25='+(d.calR25/1000).toFixed(2)+'k'):'offset '+(+d.calOffset).toFixed(1);
+$('sr1').textContent=d.snapR1==null?'—':(+d.snapR1).toFixed(0);
+$('sr2').textContent=d.snapR2==null?'—':(+d.snapR2).toFixed(0);}
 if(!load.f){load.f=1;$('i_sp').value=d.setpoint;$('i_hm').value=d.holdMin;
 $('i_cal').value=d.calOffset;$('i_kp').value=d.kp;$('i_ki').value=d.ki;$('i_kd').value=d.kd;}
 }catch(e){$('st').textContent='нет связи';}}
 async function post(u,b){await fetch(u,{method:'POST',
 headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});load();}
 function cmd(a){post('/api/cmd',{action:a});}
+// --- калибровка по манометру: Tsat(P) та же формула Антуана, что и в прошивке ---
+function tsat(p){const P=(p+1.013)*750.062,A=8.14019,B=1810.94,C=244.485;return B/(A-Math.log10(P))-C;}
+function cph(){ $('ct1').textContent=tsat(+$('c_p1').value||0).toFixed(1);
+                $('ct2').textContent=tsat(+$('c_p2').value||0).toFixed(1);}
+$('c_p1').oninput=cph;$('c_p2').oninput=cph;cph();
+function startCal(n){post('/api/cmd',{action:'cal',p:+$('c_p'+n).value});}
+async function snap(n){const r=await fetch('/api/status');const d=await r.json();
+if(!d.sensorOk){alert('Датчик не в порядке — точку не снять');return;}
+await post('/api/calib',{action:'snap'+n});
+alert('Точка '+n+': R='+(+d.res).toFixed(0)+' Ом (T≈'+(+d.temp||0).toFixed(1)+' °C)');}
+function calApply(){post('/api/calib',{action:'apply',p1:+$('c_p1').value,p2:+$('c_p2').value});}
 function save(){post('/api/cmd',{action:'set',setpoint:+$('i_sp').value,holdMin:+$('i_hm').value,
 calOffset:+$('i_cal').value,kp:+$('i_kp').value,ki:+$('i_ki').value,kd:+$('i_kd').value});}
 async function setwifi(){await post('/api/wifi',{ssid:$('w_ssid').value,pass:$('w_pass').value});
@@ -80,6 +122,7 @@ static String statusJson() {
   doc["sensorOk"]  = sensor.ok();
   doc["sensorErr"] = sensor.statusStr();
   doc["adc"]       = sensor.adcRaw(); // сырой счёт ADC для отладки цепи датчика
+  doc["res"]       = sensor.resist(); // Ом, сырое сопротивление (калибровка)
   if (!isnan(sensor.temp())) doc["temp"] = sensor.temp(); // иначе поле null
   doc["setpoint"]  = storage.s.setpoint;
   doc["holdMin"]   = storage.s.holdMin;
@@ -89,6 +132,9 @@ static String statusJson() {
   doc["paused"]    = machine.holdPaused();
   doc["alarm"]     = machine.alarmMsg();
   doc["calOffset"] = storage.s.calOffset;
+  doc["calEn"]  = storage.s.calEn;   doc["calB"]   = storage.s.calB;
+  doc["calR25"] = storage.s.calR25;  doc["snapR1"] = g_snapR[0];
+  doc["snapR2"] = g_snapR[1];        doc["tref"]   = machine.calTref();
   doc["kp"] = storage.s.kp; doc["ki"] = storage.s.ki; doc["kd"] = storage.s.kd;
   doc["ip"]   = webui.apMode() ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
   doc["ssid"] = WiFi.SSID();
@@ -119,6 +165,11 @@ static void handleCmd(uint8_t *data, size_t len) {
   const char *action = doc["action"] | "";
   if (strcmp(action, "start") == 0) machine.start();
   else if (strcmp(action, "stop") == 0) machine.stop();
+  else if (strcmp(action, "cal") == 0) {
+    const float p = doc["p"] | -99.0f;          // цель калибровки по манометру, бар изб.
+    const float tref = tsatC(p);
+    if (p >= 0.0f && tref >= CAL_TMIN && tref <= CAL_TMAX) machine.startCal(tref);
+  }
 
   if (!doc["setpoint"].isNull()) {
     float v = doc["setpoint"];
@@ -137,6 +188,31 @@ static void handleCmd(uint8_t *data, size_t len) {
   if (!doc["kd"].isNull()) storage.s.kd = doc["kd"].as<float>();
   pid.setGains(storage.s.kp, storage.s.ki, storage.s.kd);
   storage.save();
+}
+
+// ---------- Калибровка по манометру (двухточечная: B + R25) ----------
+static void handleCalib(uint8_t *data, size_t len) {
+  JsonDocument doc;
+  if (deserializeJson(doc, data, len)) return;
+  const char *action = doc["action"] | "";
+
+  if (strcmp(action, "snap1") == 0)      { if (sensor.ok()) g_snapR[0] = sensor.resist(); }
+  else if (strcmp(action, "snap2") == 0) { if (sensor.ok()) g_snapR[1] = sensor.resist(); }
+  else if (strcmp(action, "off") == 0)   { storage.s.calEn = false; storage.save(); }
+  else if (strcmp(action, "apply") == 0) {
+    const float p1 = doc["p1"] | -99.0f, p2 = doc["p2"] | -99.0f;
+    const float T1 = tsatC(p1), T2 = tsatC(p2);
+    if (!isnan(g_snapR[0]) && !isnan(g_snapR[1]) &&
+        p1 >= 0.0f && p2 <= 3.0f && (T2 - T1) >= 5.0f) {   // разнесение точек ≥5°C
+      const float K1 = T1 + 273.15f, K2 = T2 + 273.15f;
+      const float b   = logf(g_snapR[0] / g_snapR[1]) / (1.0f / K1 - 1.0f / K2);
+      const float r25 = g_snapR[0] * expf(-b * (1.0f / K1 - 1.0f / 298.15f));
+      if (b > 2000 && b < 6000 && r25 > 1000 && r25 < 1000000) {
+        storage.s.calB = b; storage.s.calR25 = r25; storage.s.calEn = true;
+        storage.save();
+      }
+    }
+  }
 }
 
 // ---------- Wi-Fi ----------
@@ -172,6 +248,12 @@ void WebUi::begin() {
     NULL,
     [](AsyncWebServerRequest *r, uint8_t *data, size_t len, size_t i, size_t t) {
       handleCmd(data, len);
+    });
+  server.on("/api/calib", HTTP_POST,
+    [](AsyncWebServerRequest *r) { r->send(200, "application/json", "{\"ok\":true}"); },
+    NULL,
+    [](AsyncWebServerRequest *r, uint8_t *data, size_t len, size_t i, size_t t) {
+      handleCalib(data, len);
     });
   server.on("/api/wifi", HTTP_POST,
     [this](AsyncWebServerRequest *r) { r->send(200, "application/json", "{\"ok\":true}"); _restartAtMs = millis() + 800; },

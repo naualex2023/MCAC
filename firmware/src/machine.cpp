@@ -13,6 +13,7 @@ const char* cstateStr(CState s) {
     case CState::HOLD:    return "HOLD";
     case CState::DONE:    return "DONE";
     case CState::ALARM:   return "ALARM";
+    case CState::CAL:     return "CAL";
     default:              return "?";
   }
 }
@@ -39,6 +40,17 @@ void Machine::stop() {
   pid.reset();
 }
 
+void Machine::startCal(float trefC) {
+  if (_st == CState::ALARM) return;      // из аварии — только stop()
+  if (trefC < CAL_TMIN || trefC > CAL_TMAX) return;
+  _calTref = trefC;
+  _st = CState::CAL;
+  _cycle = 0; _remain = 0; _stable = 0; _holdPaused = false; _lastOut = 0;
+  _alarm[0] = 0;
+  logLen = 0;
+  pid.reset();
+}
+
 void Machine::alarm(const char *msg) {
   _st = CState::ALARM;
   strlcpy(_alarm, msg, sizeof(_alarm));
@@ -57,6 +69,25 @@ void Machine::pushLog(float temp) {
 
 void Machine::tick() {
   _cycle++;
+
+  // --- Режим калибровки: плавный авто-подход к T_ref, без выдержки/таймера цикла ---
+  if (_st == CState::CAL) {
+    if (!sensor.ok()) { alarm(sensor.statusStr()); return; }
+    const float t = sensor.temp();
+    if (t > HARD_LIMIT)                    { alarm("T>125 HARD LIMIT"); return; }
+    if (t > _calTref + OVERSHOOT_LIMIT)    { alarm("PEREGREV CAL+5");   return; }
+    if (_cycle > CAL_TIMEOUT_S)            { alarm("TIMEOUT KALIBROVKI"); return; }
+
+    float out = pid.compute(_calTref, t);
+    const float delta = _calTref - t;
+    float cap = CAL_POWER_MIN + CAL_POWER_SLOPE * (delta > 0.0f ? delta : 0.0f);
+    if (cap > CAL_POWER_MAX) cap = CAL_POWER_MAX;
+    _lastOut = out < cap ? out : cap;
+    pid.setOut(_lastOut);                 // PWM-окно работает по ограниченному выходу
+
+    if ((_cycle % LOG_PERIOD_S) == 0) pushLog(t);
+    return;
+  }
 
   if (_st == CState::HEATING || _st == CState::HOLD) {
     // --- Проверки безопасности ---
@@ -99,7 +130,7 @@ void Machine::tick() {
 
 void Machine::service() {
   // --- Тепловой выход: только в активных состояниях ---
-  const bool heat = (_st == CState::HEATING || _st == CState::HOLD);
+  const bool heat = (_st == CState::HEATING || _st == CState::HOLD || _st == CState::CAL);
   digitalWrite(PIN_SSR, (heat && pid.pwmGate(millis())) ? HIGH : LOW);
 
   // --- Зуммер (если распаян) ---

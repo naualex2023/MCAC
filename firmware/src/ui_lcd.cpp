@@ -55,6 +55,12 @@ void UiLcd::update() {
       snprintf(l1, sizeof(l1), wide ? "%s %s  P:%3.0f%%" : "%s %s P%3.0f",
                machine.holdPaused() ? "PAUSE:" : "HOLD: ", tt, (double)machine.lastPower());
       break;
+    case CState::CAL: {
+      fmtTime(tt, sizeof(tt), machine.cycleSec());
+      snprintf(l1, sizeof(l1), wide ? "CAL T%3.0f %s P%2.0f%%" : "CAL %s P%2.0f",
+               (double)machine.calTref(), tt, (double)machine.lastPower());
+      break;
+    }
     case CState::DONE:
       snprintf(l1, sizeof(l1), wide ? "DONE! hold finished" : "DONE! cycle ok");
       break;
@@ -84,6 +90,9 @@ void UiLcd::update() {
       snprintf(l3, sizeof(l3), "%.20s", machine.alarmMsg());
     else if (!sensor.ok())
       snprintf(l3, sizeof(l3), "S:%.12s %4d", sensor.statusStr(), sensor.adcRaw()); // adc — счёт ADC
+    else if (storage.s.calEn)
+      snprintf(l3, sizeof(l3), "B%4.0f R%5.1fk OK", (double)storage.s.calB,
+               (double)(storage.s.calR25 / 1000.0)); // двухточечная калибровка активна
     else
       snprintf(l3, sizeof(l3), "cal:%+4.1fC  log:%3u", (double)storage.s.calOffset, (unsigned)machine.logLen);
 

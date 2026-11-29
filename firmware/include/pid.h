@@ -6,6 +6,7 @@
 class Pid {
 public:
   void setGains(float kp, float ki, float kd) { _kp = kp; _ki = ki; _kd = kd; }
+  void setOut(float v) { _out = v; }            // ручная установка выхода (режим CAL)
   void reset();                              // сброс интеграла/истории
   float compute(float setpoint, float meas); // вызов 1 раз/с → мощность 0..100 %
   float output() const { return _out; }

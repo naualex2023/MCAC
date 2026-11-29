@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
 
-enum class CState : uint8_t { IDLE = 0, HEATING, HOLD, DONE, ALARM };
+enum class CState : uint8_t { IDLE = 0, HEATING, HOLD, DONE, ALARM, CAL };
 const char* cstateStr(CState s);
 
 struct CycleLogEntry {
@@ -26,6 +26,8 @@ public:
   float lastPower() const { return _lastOut; }
 
   void start();
+  void startCal(float trefC); // режим калибровки: плавный подход к T_ref (Tsat по манометру)
+  float calTref() const { return _calTref; }
   void stop();     // из любого состояния, включая сброс аварии
 
   // Журнал текущего цикла (кольцевой, в RAM)
@@ -44,6 +46,7 @@ private:
   int      _stable = 0;         // сек стабильности для входа в HOLD
   bool     _holdPaused = false;
   float    _lastOut = 0.0f;
+  float    _calTref = 0.0f;     // цель режима CAL, °C
   uint32_t _doneAtMs = 0;
 };
 

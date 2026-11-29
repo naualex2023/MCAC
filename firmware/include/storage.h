@@ -6,7 +6,10 @@
 struct Settings {
   float setpoint  = DEF_SETPOINT; // °C
   int   holdMin   = DEF_HOLD_MIN; // минут
-  float calOffset = 0.0f;         // °C, калибровочный сдвиг датчика
+  float calOffset = 0.0f;         // °C, простой калибровочный сдвиг (когда calEn=false)
+  float calB   = NTC_BETA;        // эффективный B — двухточечная калибровка по манометру
+  float calR25 = NTC_R25;         // эффективный R25, Ом
+  bool  calEn  = false;           // true: использовать calB/calR25 (offset игнорируется)
   float kp = PID_KP, ki = PID_KI, kd = PID_KD;
   char  wifiSsid[33] = {0};
   char  wifiPass[65] = {0};

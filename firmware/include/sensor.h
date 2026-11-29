@@ -13,12 +13,14 @@ public:
   float temp() const { return _tFilt; }   // фильтрованная, °C (NAN при отказе)
   float tempRaw() const { return _tRaw; } // без фильтра, °C
   int   adcRaw() const { return _adc; }
+  float resist() const { return _r; } // сырое сопротивление NTC, Ом (для калибровки)
   SensorStatus status() const { return _st; }
   bool  ok() const { return _st == SensorStatus::OK; }
   const char* statusStr() const;
 private:
   bool readCelsius(float &out);
   int   _adc = 0;
+  float _r = NAN;
   float _tRaw = NAN, _tFilt = NAN;
   SensorStatus _st = SensorStatus::OUT_OF_RANGE;
 };

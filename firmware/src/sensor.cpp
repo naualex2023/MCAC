@@ -49,8 +49,13 @@ bool TempSensor::readCelsius(float &out) {
     float v = x * VREF;                               // NTC у 3V3: r = R·(VREF/v − 1)
     r = DIV_R * (VREF / v - 1.0f);
   }
-  float tK  = 1.0f / (1.0f / 298.15f + logf(r / NTC_R25) / NTC_BETA);
-  float tC  = tK - 273.15f + storage.s.calOffset;   // калибровочный сдвиг
+  _r = r; // сырое сопротивление — используется двухточечной калибровкой
+
+  // Параметры датчика: после двухточечной калибровки — из NVS, иначе из config.h
+  const float r25  = storage.s.calEn ? storage.s.calR25 : NTC_R25;
+  const float beta = storage.s.calEn ? storage.s.calB    : NTC_BETA;
+  float tK  = 1.0f / (1.0f / 298.15f + logf(r / r25) / beta);
+  float tC  = tK - 273.15f + (storage.s.calEn ? 0.0f : storage.s.calOffset);
 
   if (tC < -20.0f || tC > 160.0f) { _st = SensorStatus::OUT_OF_RANGE; return false; }
 
