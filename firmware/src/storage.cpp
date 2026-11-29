@@ -13,6 +13,8 @@ void Storage::load() {
   s.calB      = _prefs.getFloat("calb",   NTC_BETA);
   s.calR25    = _prefs.getFloat("calr25", NTC_R25);
   s.calEn     = _prefs.getBool ("calen",  false);
+  s.calR1     = _prefs.getFloat("calr1",  NAN);
+  s.calR2     = _prefs.getFloat("calr2",  NAN);
   s.kp        = _prefs.getFloat("kp",   PID_KP);
   s.ki        = _prefs.getFloat("ki",   PID_KI);
   s.kd        = _prefs.getFloat("kd",   PID_KD);
@@ -29,6 +31,8 @@ void Storage::save() {
   _prefs.putFloat("calb",   s.calB);
   _prefs.putFloat("calr25", s.calR25);
   _prefs.putBool ("calen",  s.calEn);
+  _prefs.putFloat("calr1",  s.calR1);
+  _prefs.putFloat("calr2",  s.calR2);
   _prefs.putFloat("kp",   s.kp);
   _prefs.putFloat("ki",   s.ki);
   _prefs.putFloat("kd",   s.kd);

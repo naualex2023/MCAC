@@ -10,6 +10,8 @@ struct Settings {
   float calB   = NTC_BETA;        // эффективный B — двухточечная калибровка по манометру
   float calR25 = NTC_R25;         // эффективный R25, Ом
   bool  calEn  = false;           // true: использовать calB/calR25 (offset игнорируется)
+  float calR1  = NAN;             // снятые R двухточечной калибровки, Ом (переживают перезагрузку)
+  float calR2  = NAN;
   float kp = PID_KP, ki = PID_KI, kd = PID_KD;
   char  wifiSsid[33] = {0};
   char  wifiPass[65] = {0};
