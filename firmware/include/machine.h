@@ -27,6 +27,8 @@ public:
 
   void start();
   void startCal(float trefC); // режим калибровки: плавный подход к T_ref (Tsat по манометру)
+  void calHold();             // «Стабилизировать»: перейти на малую мощность (ручной выбор момента)
+  float calHolding() const { return _calHold; }
   float calTref() const { return _calTref; }
   void stop();     // из любого состояния, включая сброс аварии
 
@@ -47,6 +49,7 @@ private:
   bool     _holdPaused = false;
   float    _lastOut = 0.0f;
   float    _calTref = 0.0f;     // цель режима CAL, °C
+  bool     _calHold = false;    // CAL: режим стабилизации (малая мощность)
   uint32_t _doneAtMs = 0;
 };
 

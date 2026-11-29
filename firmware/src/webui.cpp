@@ -65,6 +65,7 @@ a{color:#7fb3ff}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 <div class="row"><label>P₂ бар</label><input id="c_p2" type="number" step="0.05" value="1.05">
 <span>T₂≈<b id="ct2">—</b>°C</span>
 <button onclick="startCal(2)">Калибровать к P₂</button></div>
+<div class="row"><button onclick="post('/api/cmd',{action:'calhold'})">Стабилизировать (малая мощность)</button></div>
 <div class="row"><button onclick="snap(1)">Снять R₁</button><button onclick="snap(2)">Снять R₂</button></div>
 <div>R₁=<b id="sr1">—</b> · R₂=<b id="sr2">—</b> Ом</div>
 <button onclick="calApply()">Подстроить B+R25</button>
@@ -170,6 +171,7 @@ static void handleCmd(uint8_t *data, size_t len) {
     const float tref = tsatC(p);
     if (p >= 0.0f && tref >= CAL_TMIN && tref <= CAL_TMAX) machine.startCal(tref);
   }
+  else if (strcmp(action, "calhold") == 0) machine.calHold(); // малая мощность для стабилизации
 
   if (!doc["setpoint"].isNull()) {
     float v = doc["setpoint"];

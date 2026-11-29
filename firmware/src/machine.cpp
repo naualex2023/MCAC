@@ -46,9 +46,14 @@ void Machine::startCal(float trefC) {
   _calTref = trefC;
   _st = CState::CAL;
   _cycle = 0; _remain = 0; _stable = 0; _holdPaused = false; _lastOut = 0;
+  _calHold = false;
   _alarm[0] = 0;
   logLen = 0;
   pid.reset();
+}
+
+void Machine::calHold() {
+  if (_st == CState::CAL) _calHold = true; // момент выбирает человек по манометру
 }
 
 void Machine::alarm(const char *msg) {
@@ -70,20 +75,21 @@ void Machine::pushLog(float temp) {
 void Machine::tick() {
   _cycle++;
 
-  // --- Режим калибровки: плавный авто-подход к T_ref, без выдержки/таймера цикла ---
+  // --- Режим калибровки: БЫСТРЫЙ подход постоянной мощностью (датчик ещё врёт — ---
+  // --- регулирование по нему бессмысленно), плавность включает человек кнопкой    ---
   if (_st == CState::CAL) {
     if (!sensor.ok()) { alarm(sensor.statusStr()); return; }
     const float t = sensor.temp();
     if (t > HARD_LIMIT)                    { alarm("T>125 HARD LIMIT"); return; }
-    if (t > _calTref + OVERSHOOT_LIMIT)    { alarm("PEREGREV CAL+5");   return; }
+    if (!_calHold && t > _calTref + OVERSHOOT_LIMIT) { alarm("PEREGREV CAL+5"); return; }
     if (_cycle > CAL_TIMEOUT_S)            { alarm("TIMEOUT KALIBROVKI"); return; }
 
-    float out = pid.compute(_calTref, t);
-    const float delta = _calTref - t;
-    float cap = CAL_POWER_MIN + CAL_POWER_SLOPE * (delta > 0.0f ? delta : 0.0f);
-    if (cap > CAL_POWER_MAX) cap = CAL_POWER_MAX;
-    _lastOut = out < cap ? out : cap;
-    pid.setOut(_lastOut);                 // PWM-окно работает по ограниченному выходу
+    float out;
+    if (_calHold)                                  out = CAL_HOLD_POWER;   // стабилизация по манометру
+    else if (_calTref - t < CAL_TAPER_BAND)        out = CAL_HOLD_POWER;   // показ уже у цели — щадяще
+    else                                           out = CAL_APPROACH;     // быстрый набор
+    _lastOut = out;
+    pid.setOut(_lastOut);                 // PWM-окно работает по установленному выходу
 
     if ((_cycle % LOG_PERIOD_S) == 0) pushLog(t);
     return;
