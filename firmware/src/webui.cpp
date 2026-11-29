@@ -22,6 +22,9 @@ static float tsatC(float barGauge) {
   return (float)(B / (A - log10(Pmm)) - C);
 }
 
+// Последний ответ платы по калибровке — виден в UI (нельзя доверять невидимому)
+static char g_calMsg[96] = "ожидание";
+
 // ---------- Встроенная страница (PROGMEM) ----------
 static const char INDEX_HTML[] PROGMEM = R"html(<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
@@ -55,7 +58,7 @@ a{color:#7fb3ff}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 <input id="i_ki" type="number" step="0.05"><input id="i_kd" type="number" step="5"></div>
 <button onclick="save()">Сохранить</button></div>
 <div class="card"><h3>Калибровка по манометру (2 точки)</h3>
-<div>R датчика: <b id="res">—</b> Ом · режим: <b id="calm">offset</b></div>
+<div>R датчика: <b id="res">—</b> Ом · ADC <b id="adc">—</b> (<b id="vn">—</b> В) · режим: <b id="calm">offset</b></div>
 <div class="row" style="font-size:.85rem;color:#9ab">Т₁ — момент закрытия выпускного клапана (P≈0, воздух стравлен!). Т₂ — рабочая точка. В КАЛ-режиме подход к цели плавный.</div>
 <div class="row"><label>P₁ бар</label><input id="c_p1" type="number" step="0.05" value="0">
 <span>T₁≈<b id="ct1">—</b>°C</span>
@@ -71,7 +74,8 @@ a{color:#7fb3ff}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 <div class="row" style="font-size:.8rem;color:#9ab">Снятые R хранятся в памяти платы — перезагрузка не страшна.</div>
 <div class="row"><b id="calmem">в памяти: R₁=— · R₂=— Ом</b></div>
 <button onclick="calApply()">Подстроить B+R25</button>
-<button class="stop" onclick="post('/api/calib',{action:'off'})">Сброс в offset-режим</button></div>
+<button class="stop" onclick="post('/api/calib',{action:'off'})">Сброс в offset-режим</button>
+<div class="row"><span id="calmsg" style="font-size:.85rem;color:#ffd166">ответ платы: —</span></div></div>
 <div class="card"><h3>Wi-Fi</h3><div class="row">
 <input id="w_ssid" placeholder="SSID" style="width:150px">
 <input id="w_pass" placeholder="пароль" style="width:150px">
@@ -91,6 +95,9 @@ $('al').textContent=d.alarm||'';$('ip').textContent=d.ip;
 const cm={IDLE:'st-idle',HEATING:'st-heat',HOLD:'st-hold',DONE:'st-done',ALARM:'st-alarm',CAL:'st-cal'};
 $('st').className=cm[d.state]||'';$('t').className=$('st').className;
 $('res').textContent=d.res==null?'—':(+d.res).toFixed(0);
+$('adc').textContent=(d.adc==null)?'—':d.adc;
+$('vn').textContent=(d.adc==null)?'—':((+d.adc)*3.3/4095).toFixed(3);
+$('calmsg').textContent='ответ платы: '+(d.calMsg||'—');
 $('calm').textContent=d.calEn?('B='+Math.round(d.calB)+' · R25='+(d.calR25/1000).toFixed(2)+'k'):'offset '+(+d.calOffset).toFixed(1);
 // поля R₁/R₂: автозаполнение только когда значение на сервере ИЗМЕНИЛОСЬ
 // (иначе затрёт то, что пользователь только что ввёл) + видимая строка «в памяти»
@@ -115,18 +122,33 @@ function cph(){ $('ct1').textContent=tsat(+$('c_p1').value||0).toFixed(1);
 $('c_p1').oninput=cph;$('c_p2').oninput=cph;cph();
 function startCal(n){post('/api/cmd',{action:'cal',p:+$('c_p'+n).value});}
 const rf=(v)=>(v==null||isNaN(v))?'—':Math.round(+v);   // формат R для сообщений
-async function snap(n){const s=await(await fetch('/api/status')).json();
+async function stat(){return await (await fetch('/api/status')).json();}
+// POST /api/calib обрабатывается асинхронно — ждём, пока значение появится в памяти платы
+async function waitR(n,want){let d=await stat();
+for(let i=0;i<20;i++){const v=d['snapR'+n];
+if(v!=null&&!isNaN(v)&&Math.abs(+v-want)<=2)break;
+await new Promise(r=>setTimeout(r,200));d=await stat();}return d;}
+async function snap(n){const s=await stat();
 if(!s.sensorOk){alert('Датчик не в порядке — точку не снять');return;}
-await post('/api/calib',{action:'snap'+n});
-const d=await(await fetch('/api/status')).json();   // подтверждаем тем, что реально сохранено
-alert('Сохранено в памяти платы: R₁='+rf(d.snapR1)+' · R₂='+rf(d.snapR2)+
-' Ом (T≈'+(+d.temp||0).toFixed(1)+' °C)');}
+const want=+s.res; await post('/api/calib',{action:'snap'+n});
+const d=await waitR(n,want); const v=d['snapR'+n];
+if(v!=null&&!isNaN(v))$('c_r'+n).value=Math.round(+v);
+alert(v==null||isNaN(v)?'НЕ сохранено: платой получено прочитанное R некорректно (обрыв/КЗ?)'
+:'Сохранено в памяти платы: R'+n+'='+rf(v)+' Ом (T≈'+(+d.temp||0).toFixed(1)+' °C)');}
 async function saveR(){const r1=+$('c_r1').value||null,r2=+$('c_r2').value||null;
+if(r1==null&&r2==null){alert('Введите хотя бы одно значение R (Ом)');return;}
 await post('/api/calib',{action:'setr',r1:r1,r2:r2});
-const d=await(await fetch('/api/status')).json();   // читаем то, что реально в памяти
+const d=(r2!=null)?await waitR(2,r2):await waitR(1,r1);
+if(d.snapR1!=null&&!isNaN(d.snapR1))$('c_r1').value=Math.round(+d.snapR1);
+if(d.snapR2!=null&&!isNaN(d.snapR2))$('c_r2').value=Math.round(+d.snapR2);
 alert('В памяти платы: R₁='+rf(d.snapR1)+' · R₂='+rf(d.snapR2)+' Ом');}
-function calApply(){post('/api/calib',{action:'apply',p1:+$('c_p1').value,p2:+$('c_p2').value,
-r1:+$('c_r1').value||null,r2:+$('c_r2').value||null});}
+async function calApply(){const r1=+$('c_r1').value||null,r2=+$('c_r2').value||null;
+await post('/api/calib',{action:'apply',p1:+$('c_p1').value,p2:+$('c_p2').value,r1:r1,r2:r2});
+let d=await stat();
+for(let i=0;i<15&&!/ПРИМЕНЕНО|ОТКЛОНЕНО|ошибка/.test(d.calMsg||'');i++){
+await new Promise(r=>setTimeout(r,200));d=await stat();}
+alert('Плата ответила: '+(d.calMsg||'нет ответа')+'\nB='+(d.calEn?Math.round(d.calB):'—')+
+' R25='+(d.calEn?(d.calR25/1000).toFixed(2)+'k':'—'));}
 function save(){post('/api/cmd',{action:'set',setpoint:+$('i_sp').value,holdMin:+$('i_hm').value,
 calOffset:+$('i_cal').value,kp:+$('i_kp').value,ki:+$('i_ki').value,kd:+$('i_kd').value});}
 async function setwifi(){await post('/api/wifi',{ssid:$('w_ssid').value,pass:$('w_pass').value});
@@ -154,6 +176,7 @@ static String statusJson() {
   doc["calEn"]  = storage.s.calEn;   doc["calB"]   = storage.s.calB;
   doc["calR25"] = storage.s.calR25;  doc["snapR1"] = storage.s.calR1;
   doc["snapR2"] = storage.s.calR2;   doc["tref"] = machine.calTref();
+  doc["adc"]    = sensor.adcRaw();   doc["calMsg"] = g_calMsg;
   doc["kp"] = storage.s.kp; doc["ki"] = storage.s.ki; doc["kd"] = storage.s.kd;
   doc["ip"]   = webui.apMode() ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
   doc["ssid"] = WiFi.SSID();
@@ -211,48 +234,85 @@ static void handleCmd(uint8_t *data, size_t len) {
 }
 
 // ---------- Калибровка по манометру (двухточечная: B + R25) ----------
-static bool rValid(float r) { return !isnan(r) && r > 500.0f && r < 1000000.0f; }
+// Диапазон намеренно широкий: у датчика 10 кОм/B3435 точка 121 °C — это всего ~600 Ом,
+// а холодная точка (20 °C) — ~50 кОм; любой правдоподобный NTC должен пройти.
+static bool rValid(float r) { return !isnan(r) && r > 100.0f && r < 3000000.0f; }
 
 static void handleCalib(uint8_t *data, size_t len) {
   JsonDocument doc;
-  if (deserializeJson(doc, data, len)) return;
+  if (deserializeJson(doc, data, len)) {
+    snprintf(g_calMsg, sizeof(g_calMsg), "ошибка: испорченный запрос");
+    return;
+  }
   const char *action = doc["action"] | "";
 
   // «Снять R₁/R₂»: захват текущего сопротивления датчика, сохранение в NVS
   if (strcmp(action, "snap1") == 0 || strcmp(action, "snap2") == 0) {
-    if (!sensor.ok()) return;
+    const int n = (action[4] == '1') ? 1 : 2;
+    if (!sensor.ok()) {
+      snprintf(g_calMsg, sizeof(g_calMsg), "ОТКАЗ: датчик не в порядке — R%d не снято", n);
+      return;
+    }
     const float v = sensor.resist();
-    if (!rValid(v)) return;
-    if (action[4] == '1') storage.s.calR1 = v; else storage.s.calR2 = v;
+    if (!rValid(v)) {
+      snprintf(g_calMsg, sizeof(g_calMsg), "ОТКАЗ: R=%.0f Ом вне 100…3000000", (double)v);
+      return;
+    }
+    if (n == 1) storage.s.calR1 = v; else storage.s.calR2 = v;
     storage.save();
+    snprintf(g_calMsg, sizeof(g_calMsg), "записано в память: R%d=%.0f Ом", n, (double)v);
   }
   // Ручной ввод снятых значений (например, после перезагрузки платы)
   else if (strcmp(action, "setr") == 0) {
     const float r1 = doc["r1"] | NAN, r2 = doc["r2"] | NAN;
-    if (rValid(r1)) storage.s.calR1 = r1;
-    if (rValid(r2)) storage.s.calR2 = r2;
-    storage.save();
+    int done = 0;
+    if (rValid(r1)) { storage.s.calR1 = r1; done |= 1; }
+    if (rValid(r2)) { storage.s.calR2 = r2; done |= 2; }
+    if (done) {
+      storage.save();
+      snprintf(g_calMsg, sizeof(g_calMsg), "записано в память: %s%s R₁=%.0f R₂=%.0f",
+               (done & 1) ? "R₁ " : "", (done & 2) ? "R₂ " : "",
+               (double)storage.s.calR1, (double)storage.s.calR2);
+    } else {
+      snprintf(g_calMsg, sizeof(g_calMsg),
+               "ОТКАЗ: нет годного R (нужно 100…3000000 Ом, только цифры)");
+    }
   }
-  else if (strcmp(action, "off") == 0) { storage.s.calEn = false; storage.save(); }
+  else if (strcmp(action, "off") == 0) {
+    storage.s.calEn = false; storage.save();
+    snprintf(g_calMsg, sizeof(g_calMsg), "двухточечная отключена — работает offset");
+  }
   else if (strcmp(action, "apply") == 0) {
     // значения можно прислать явно (из полей UI), иначе берём сохранённые в NVS
-    const float r1 = doc["r1"] | storage.s.calR1;
-    const float r2 = doc["r2"] | storage.s.calR2;
+    const float r1 = doc["r1"] | NAN, r2 = doc["r2"] | NAN;
     if (rValid(r1)) storage.s.calR1 = r1;
     if (rValid(r2)) storage.s.calR2 = r2;
 
     const float p1 = doc["p1"] | -99.0f, p2 = doc["p2"] | -99.0f;
     const float T1 = tsatC(p1), T2 = tsatC(p2);
-    if (rValid(storage.s.calR1) && rValid(storage.s.calR2) &&
-        p1 >= 0.0f && p2 <= 3.0f && (T2 - T1) >= 5.0f) {   // разнесение точек ≥5°C
+    if (!rValid(storage.s.calR1) || !rValid(storage.s.calR2)) {
+      snprintf(g_calMsg, sizeof(g_calMsg), "ОТКЛОНЕНО: не хватает R₁ или R₂ (снимите/введите)");
+    } else if (p1 < 0.0f || p2 > 3.0f || p2 <= p1) {
+      snprintf(g_calMsg, sizeof(g_calMsg), "ОТКЛОНЕНО: давление P₁<P₂ вне 0…3 бар");
+    } else if ((T2 - T1) < 5.0f) {
+      snprintf(g_calMsg, sizeof(g_calMsg),
+               "ОТКЛОНЕНО: точки ближе 5 °C (%.1f и %.1f) — раздвиньте P₁/P₂",
+               (double)T1, (double)T2);
+    } else {
       const float K1 = T1 + 273.15f, K2 = T2 + 273.15f;
-      const float b = logf(storage.s.calR1 / storage.s.calR2) / (1.0f / K1 - 1.0f / K2);
+      const float b   = logf(storage.s.calR1 / storage.s.calR2) / (1.0f / K1 - 1.0f / K2);
       const float r25 = storage.s.calR1 * expf(-b * (1.0f / K1 - 1.0f / 298.15f));
-      if (b > 2000 && b < 6000 && r25 > 1000 && r25 < 1000000) {
+      if (b > 1500 && b < 9000 && r25 > 10 && r25 < 3000000) {
         storage.s.calB = b; storage.s.calR25 = r25; storage.s.calEn = true;
+        storage.save();
+        snprintf(g_calMsg, sizeof(g_calMsg), "ПРИМЕНЕНО: B=%.0f R25=%.2fk Ом",
+                 (double)b, (double)(r25 / 1000.0));
+      } else {
+        snprintf(g_calMsg, sizeof(g_calMsg),
+                 "ОТКЛОНЕНО: B=%.0f вне 1500…9000 — перепутаны точки?", (double)b);
       }
     }
-    storage.save();
+    storage.save();   // фиксируем и вручную введённые R, даже если расчёт отклонён
   }
 }
 
@@ -291,12 +351,10 @@ void WebUi::begin() {
       handleCmd(data, len);
     });
   server.on("/api/calib", HTTP_POST,
-    NULL,
+    [](AsyncWebServerRequest *r) { r->send(200, "application/json", "{\"ok\":true}"); },
     NULL,
     [](AsyncWebServerRequest *r, uint8_t *data, size_t len, size_t i, size_t t) {
       handleCalib(data, len);
-      if (i + len == t)  // отвечаем ПОСЛЕ обработки тела — страница не успевает прочитать старое
-        r->send(200, "application/json", "{\"ok\":true}");
     });
   server.on("/api/wifi", HTTP_POST,
     [this](AsyncWebServerRequest *r) { r->send(200, "application/json", "{\"ok\":true}"); _restartAtMs = millis() + 800; },
