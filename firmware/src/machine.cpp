@@ -75,20 +75,15 @@ void Machine::pushLog(float temp) {
 void Machine::tick() {
   _cycle++;
 
-  // --- Режим калибровки: БЫСТРЫЙ подход постоянной мощностью (датчик ещё врёт — ---
-  // --- регулирование по нему бессмысленно), плавность включает человек кнопкой    ---
+  // --- Режим калибровки: БЫСТРЫЙ подход постоянной мощностью. Показанию датчика не ---
+  // --- верим (оно и есть предмет калибровки): мощность меняет только человек       ---
   if (_st == CState::CAL) {
-    if (!sensor.ok()) { alarm(sensor.statusStr()); return; }
+    if (!sensor.ok()) { alarm(sensor.statusStr()); return; } // обрыв/КЗ датчика — авария всегда (не зависит от калибровки)
     const float t = sensor.temp();
-    if (t > HARD_LIMIT)                    { alarm("T>125 HARD LIMIT"); return; }
-    if (!_calHold && t > _calTref + OVERSHOOT_LIMIT) { alarm("PEREGREV CAL+5"); return; }
-    if (_cycle > CAL_TIMEOUT_S)            { alarm("TIMEOUT KALIBROVKI"); return; }
+    if (t > CAL_TALARM)                { alarm("CAL T>138 STOP"); return; } // льготный порог: переживает завышение до ~+13°
+    if (_cycle > CAL_TIMEOUT_S)        { alarm("TIMEOUT KALIBROVKI"); return; }
 
-    float out;
-    if (_calHold)                                  out = CAL_HOLD_POWER;   // стабилизация по манометру
-    else if (_calTref - t < CAL_TAPER_BAND)        out = CAL_HOLD_POWER;   // показ уже у цели — щадяще
-    else                                           out = CAL_APPROACH;     // быстрый набор
-    _lastOut = out;
+    _lastOut = _calHold ? CAL_HOLD_POWER : CAL_APPROACH;
     pid.setOut(_lastOut);                 // PWM-окно работает по установленному выходу
 
     if ((_cycle % LOG_PERIOD_S) == 0) pushLog(t);
