@@ -68,7 +68,8 @@ a{color:#7fb3ff}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 <div class="row"><label>R₁ Ом</label><input id="c_r1" type="number" step="10" style="width:90px">
 <label>R₂ Ом</label><input id="c_r2" type="number" step="10" style="width:90px">
 <button onclick="saveR()">Сохранить R</button></div>
-<div class="row" style="font-size:.8rem;color:#9ab">Снятые R хранятся в памяти платы — перезагрузка не страшна; можно ввести вручную (омметр).</div>
+<div class="row" style="font-size:.8rem;color:#9ab">Снятые R хранятся в памяти платы — перезагрузка не страшна.</div>
+<div class="row"><b id="calmem">в памяти: R₁=— · R₂=— Ом</b></div>
 <button onclick="calApply()">Подстроить B+R25</button>
 <button class="stop" onclick="post('/api/calib',{action:'off'})">Сброс в offset-режим</button></div>
 <div class="card"><h3>Wi-Fi</h3><div class="row">
@@ -91,8 +92,16 @@ const cm={IDLE:'st-idle',HEATING:'st-heat',HOLD:'st-hold',DONE:'st-done',ALARM:'
 $('st').className=cm[d.state]||'';$('t').className=$('st').className;
 $('res').textContent=d.res==null?'—':(+d.res).toFixed(0);
 $('calm').textContent=d.calEn?('B='+Math.round(d.calB)+' · R25='+(d.calR25/1000).toFixed(2)+'k'):'offset '+(+d.calOffset).toFixed(1);
-const setIf=(id,v)=>{const e=$(id);if(document.activeElement!==e)e.value=(v==null||isNaN(v))?'':(+v).toFixed(0);};
-setIf('c_r1',d.snapR1);setIf('c_r2',d.snapR2);
+// поля R₁/R₂: автозаполнение только когда значение на сервере ИЗМЕНИЛОСЬ
+// (иначе затрёт то, что пользователь только что ввёл) + видимая строка «в памяти»
+const rs=(v)=>(v==null||isNaN(v))?null:(+v).toFixed(0);
+const s1=rs(d.snapR1),s2=rs(d.snapR2);
+if(load.p===undefined)load.p=[undefined,undefined];
+[['c_r1',s1,0],['c_r2',s2,1]].forEach(([id,s,i])=>{
+  const e=$(id);
+  if(s!==load.p[i]&&document.activeElement!==e)e.value=s==null?'':s;});
+load.p=[s1,s2];
+$('calmem').textContent='в памяти: R₁='+(s1||'—')+' · R₂='+(s2||'—')+' Ом';
 if(!load.f){load.f=1;$('i_sp').value=d.setpoint;$('i_hm').value=d.holdMin;
 $('i_cal').value=d.calOffset;$('i_kp').value=d.kp;$('i_ki').value=d.ki;$('i_kd').value=d.kd;}
 }catch(e){$('st').textContent='нет связи';}}
@@ -105,11 +114,17 @@ function cph(){ $('ct1').textContent=tsat(+$('c_p1').value||0).toFixed(1);
                 $('ct2').textContent=tsat(+$('c_p2').value||0).toFixed(1);}
 $('c_p1').oninput=cph;$('c_p2').oninput=cph;cph();
 function startCal(n){post('/api/cmd',{action:'cal',p:+$('c_p'+n).value});}
-async function snap(n){const r=await fetch('/api/status');const d=await r.json();
-if(!d.sensorOk){alert('Датчик не в порядке — точку не снять');return;}
+const rf=(v)=>(v==null||isNaN(v))?'—':Math.round(+v);   // формат R для сообщений
+async function snap(n){const s=await(await fetch('/api/status')).json();
+if(!s.sensorOk){alert('Датчик не в порядке — точку не снять');return;}
 await post('/api/calib',{action:'snap'+n});
-alert('Точка '+n+': R='+(+d.res).toFixed(0)+' Ом (T≈'+(+d.temp||0).toFixed(1)+' °C), сохранено в памяти платы');}
-function saveR(){post('/api/calib',{action:'setr',r1:+$('c_r1').value,r2:+$('c_r2').value});}
+const d=await(await fetch('/api/status')).json();   // подтверждаем тем, что реально сохранено
+alert('Сохранено в памяти платы: R₁='+rf(d.snapR1)+' · R₂='+rf(d.snapR2)+
+' Ом (T≈'+(+d.temp||0).toFixed(1)+' °C)');}
+async function saveR(){const r1=+$('c_r1').value||null,r2=+$('c_r2').value||null;
+await post('/api/calib',{action:'setr',r1:r1,r2:r2});
+const d=await(await fetch('/api/status')).json();   // читаем то, что реально в памяти
+alert('В памяти платы: R₁='+rf(d.snapR1)+' · R₂='+rf(d.snapR2)+' Ом');}
 function calApply(){post('/api/calib',{action:'apply',p1:+$('c_p1').value,p2:+$('c_p2').value,
 r1:+$('c_r1').value||null,r2:+$('c_r2').value||null});}
 function save(){post('/api/cmd',{action:'set',setpoint:+$('i_sp').value,holdMin:+$('i_hm').value,
@@ -276,10 +291,12 @@ void WebUi::begin() {
       handleCmd(data, len);
     });
   server.on("/api/calib", HTTP_POST,
-    [](AsyncWebServerRequest *r) { r->send(200, "application/json", "{\"ok\":true}"); },
+    NULL,
     NULL,
     [](AsyncWebServerRequest *r, uint8_t *data, size_t len, size_t i, size_t t) {
       handleCalib(data, len);
+      if (i + len == t)  // отвечаем ПОСЛЕ обработки тела — страница не успевает прочитать старое
+        r->send(200, "application/json", "{\"ok\":true}");
     });
   server.on("/api/wifi", HTTP_POST,
     [this](AsyncWebServerRequest *r) { r->send(200, "application/json", "{\"ok\":true}"); _restartAtMs = millis() + 800; },
