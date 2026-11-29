@@ -90,7 +90,7 @@ $('st').className=cm[d.state]||'';$('t').className=$('st').className;
 $('res').textContent=d.res==null?'—':(+d.res).toFixed(0);
 $('calm').textContent=d.calEn?('B='+Math.round(d.calB)+' · R25='+(d.calR25/1000).toFixed(2)+'k'):'offset '+(+d.calOffset).toFixed(1);
 $('sr1').textContent=d.snapR1==null?'—':(+d.snapR1).toFixed(0);
-$('sr2').textContent=d.snapR2==null?'—':(+d.snapR2).toFixed(0);}
+$('sr2').textContent=d.snapR2==null?'—':(+d.snapR2).toFixed(0);
 if(!load.f){load.f=1;$('i_sp').value=d.setpoint;$('i_hm').value=d.holdMin;
 $('i_cal').value=d.calOffset;$('i_kp').value=d.kp;$('i_ki').value=d.ki;$('i_kd').value=d.kd;}
 }catch(e){$('st').textContent='нет связи';}}
